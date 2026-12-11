@@ -1,5 +1,7 @@
 name: Build chiaki-ng msys2 x86 Windows
 
+# Indexed so workflow_dispatch is registered on this fork.
+
 on:
   workflow_dispatch:
     inputs:
