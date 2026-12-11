@@ -1836,6 +1836,11 @@ void StreamSession::ConnectRumbleHaptics()
 #endif
 					continue;
 
+				// Once the grip waveform has a device, a non-zero rumble report
+				// sets the mute bit and the coils ignore that stream. Zero is
+				// sent from ConnectHaptics when the device opens.
+				if(this->haptics_output > 0 && (controller->IsDualSense() || controller->IsDualSenseEdge()))
+					continue;
 				if(strength > 0 || rumble_haptics_on)
 					controller->SetHapticRumble(strength, strength);
 			}
@@ -1897,7 +1902,13 @@ void StreamSession::ConnectHaptics()
 			for(auto controller : controllers)
 			{
 				if(controller->IsDualSense() || controller->IsDualSenseEdge())
+				{
 					controller->SetTriggerEffects(0x05, clear_effect, 0x05, clear_effect);
+					// Clear a mute left by rumble sent before this device existed,
+					// or by the previous process quitting without an unplug.
+					controller->SetRumble(0, 0);
+					CHIAKI_LOGI(log.GetChiakiLog(), "Restored DualSense audio haptics (rumble mute bit clear)");
+				}
 			}
 		});
 		return;

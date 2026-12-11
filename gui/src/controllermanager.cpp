@@ -816,23 +816,32 @@ void Controller::SetDualSenseRumble(uint8_t left, uint8_t right)
 		return;
 	DS5EffectsState_t state;
 	SDL_zero(state);
-	// Match SDL's DualSense driver: the Edge and firmware 0 (often all that is read over
-	// Bluetooth) take the current rumble bits, which newer firmware needs to rumble at all
-	if(!is_dualsense_edge && firmware_version != 0 && firmware_version < 0x0224)
+	// Match SDL's DualSense driver. ucEnableBits1 bit 0x02 is "disable audio haptics".
+	// SDL sets it only while emulated rumble is non-zero. A later report that leaves
+	// the rumble bits off is what puts the coils back into audio mode. Setting 0x02
+	// on a zero report, including the one sent on quit, leaves them ignoring the
+	// waveform until the pad is unplugged. Trigger reports use 0x04 and 0x08 and
+	// do not clear it.
+	if(left || right)
 	{
-		state.ucEnableBits1 |= 0x01;
-		state.ucRumbleLeft = left >> 1;
-		state.ucRumbleRight = right >> 1;
-	}
-	else
-	{
-		state.ucEnableBits3 |= 0x04;
-		state.ucRumbleLeft = left;
-		state.ucRumbleRight = right;
+		// The Edge and firmware 0 (often all that is read over Bluetooth) take the
+		// current rumble bits, which newer firmware needs to rumble at all.
+		if(!is_dualsense_edge && firmware_version != 0 && firmware_version < 0x0224)
+		{
+			state.ucEnableBits1 |= 0x01;
+			state.ucRumbleLeft = left >> 1;
+			state.ucRumbleRight = right >> 1;
+		}
+		else
+		{
+			state.ucEnableBits3 |= 0x04;
+			state.ucRumbleLeft = left;
+			state.ucRumbleRight = right;
+		}
+		state.ucEnableBits1 |= 0x02;
 	}
 	state.rgucUnknown1[4] = manager->GetDualSenseIntensity();
 	state.ucEnableBits2 |= 0x40;
-	state.ucEnableBits1 |= 0x02;
 	SDL_GameControllerSendEffect(controller, &state, sizeof(state));
 #endif
 }
