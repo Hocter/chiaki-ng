@@ -684,6 +684,10 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	QTimer *packet_loss_timer = new QTimer(this);
 	packet_loss_timer->setInterval(200);
 	packet_loss_timer->start();
+	haptic_stats_timer = new QTimer(this);
+	haptic_stats_timer->setInterval(1000);
+	connect(haptic_stats_timer, &QTimer::timeout, this, [this]() { LogHapticStats(); });
+	haptic_stats_timer->start();
 	connect(packet_loss_timer, &QTimer::timeout, this, [this]() {
 		if(packet_loss_history.size() > 10)
 			packet_loss_history.takeFirst();
@@ -713,6 +717,8 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 StreamSession::~StreamSession()
 {
+	if(haptic_stats_timer)
+		haptic_stats_timer->stop();
 	mic_active.storeRelaxed(false);
 	StopAudioOutDrainThread();
 	if(audio_out)
@@ -2208,16 +2214,108 @@ void StreamSession::SetMicAuthorization(Authorization authorization)
 }
 #endif
 
+enum HapticDrop : uint32_t
+{
+	HapticDropEmpty = 1u << 0,
+	HapticDropBadSize = 1u << 1,
+	HapticDropSteamDeck = 1u << 2,
+	HapticDropRumbleConvert = 1u << 3,
+	HapticDropNoDevice = 1u << 4,
+	HapticDropIntensity = 1u << 5,
+	HapticDropNoResampler = 1u << 6,
+	HapticDropResample = 1u << 7,
+	HapticDropQueue = 1u << 8
+};
+
+static int HapticPcmPeak(const uint8_t *buf, size_t buf_size)
+{
+	int peak = 0;
+	if(!buf || buf_size < sizeof(int16_t) || (buf_size % sizeof(int16_t)) != 0)
+		return 0;
+	const int16_t *samples = reinterpret_cast<const int16_t *>(buf);
+	size_t count = buf_size / sizeof(int16_t);
+	for(size_t i = 0; i < count; i++)
+	{
+		int sample = samples[i];
+		if(sample < 0)
+			sample = -sample;
+		if(sample > peak)
+			peak = sample;
+	}
+	return peak;
+}
+
+static const char *HapticDropName(uint32_t drop)
+{
+	switch(drop)
+	{
+		case 0: return "none";
+		case HapticDropEmpty: return "empty";
+		case HapticDropBadSize: return "bad_size";
+		case HapticDropSteamDeck: return "steam_deck";
+		case HapticDropRumbleConvert: return "rumble_convert";
+		case HapticDropNoDevice: return "no_device";
+		case HapticDropIntensity: return "intensity_off";
+		case HapticDropNoResampler: return "no_resampler";
+		case HapticDropResample: return "resample_fail";
+		case HapticDropQueue: return "queue_fail";
+		default: return "mixed";
+	}
+}
+
+void StreamSession::NoteHaptic(uint32_t frames_in_add, uint32_t frames_queued_add, int src_peak, int queued_peak, uint32_t drop_bit)
+{
+	QMutexLocker locker(&haptic_stats_mutex);
+	haptic_frames_in += frames_in_add;
+	haptic_frames_queued += frames_queued_add;
+	if(src_peak > haptic_src_peak)
+		haptic_src_peak = src_peak;
+	if(queued_peak > haptic_queued_peak)
+		haptic_queued_peak = queued_peak;
+	if(drop_bit)
+		haptic_drop |= drop_bit;
+}
+
+void StreamSession::LogHapticStats()
+{
+	uint64_t packets_now = chiaki_stream_connection_haptic_packets(&session.stream_connection);
+	uint64_t packets = packets_now >= haptic_packets_last ? packets_now - haptic_packets_last : packets_now;
+	haptic_packets_last = packets_now;
+	uint32_t frames_in = 0;
+	uint32_t frames_queued = 0;
+	uint32_t drop = 0;
+	int src_peak = 0;
+	int queued_peak = 0;
+	{
+		QMutexLocker locker(&haptic_stats_mutex);
+		frames_in = haptic_frames_in;
+		frames_queued = haptic_frames_queued;
+		src_peak = haptic_src_peak;
+		queued_peak = haptic_queued_peak;
+		drop = haptic_drop;
+		haptic_frames_in = 0;
+		haptic_frames_queued = 0;
+		haptic_src_peak = 0;
+		haptic_queued_peak = 0;
+		haptic_drop = 0;
+	}
+	CHIAKI_LOGI(log.GetChiakiLog(), "Haptic stats: packets=%llu frames_in=%u frames_queued=%u src_peak=%d queued_peak=%d drop=%s (0x%x)",
+		(unsigned long long)packets, frames_in, frames_queued, src_peak, queued_peak, HapticDropName(drop), drop);
+}
+
 void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 {
+	int src_peak = HapticPcmPeak(buf, buf_size);
 	if(buf_size == 0)
 	{
+		NoteHaptic(1, 0, src_peak, 0, HapticDropEmpty);
 		CHIAKI_LOGW(log.GetChiakiLog(), "Received empty haptics frame");
 		return;
 	}
 
 	if((buf_size % (2 * sizeof(int16_t))) != 0)
 	{
+		NoteHaptic(1, 0, src_peak, 0, HapticDropBadSize);
 		CHIAKI_LOGE(log.GetChiakiLog(), "Haptics audio has invalid size: %zu", buf_size);
 		return;
 	}
@@ -2226,10 +2324,14 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 	if(sdeck && haptics_handheld > 0 && enable_steamdeck_haptics)
 	{
 		if(ps5_rumble_intensity < 0 || haptic_override < 0.01)
+		{
+			NoteHaptic(1, 0, src_peak, 0, HapticDropSteamDeck);
 			return;
+		}
 		float intensity = haptic_override * rumble_multiplier;
 		if(buf_size != 120)
 		{
+			NoteHaptic(1, 0, src_peak, 0, HapticDropSteamDeck);
 			CHIAKI_LOGE(log.GetChiakiLog(), "Haptic audio of incompatible size: %zu", buf_size);
 			return;
 		}
@@ -2255,6 +2357,7 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 			packetr.haptic_packet[i] = amplituder;
 		}
 		emit SdeckHapticPushed(packetl, packetr);
+		NoteHaptic(1, 0, src_peak, 0, HapticDropSteamDeck);
 		return;
 	}
 #endif
@@ -2281,7 +2384,10 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		temp_left = (temp_left > HAPTIC_RUMBLE_MIN_STRENGTH) ? temp_left : 0;
 		temp_right = (temp_right > HAPTIC_RUMBLE_MIN_STRENGTH) ? temp_right : 0;
 		if(temp_left == 0 && temp_right == 0)
+		{
+			NoteHaptic(1, 0, src_peak, 0, HapticDropRumbleConvert);
 			return;
+		}
 		switch(rumble_haptics_intensity)
 		{
 			case RumbleHapticsIntensity::VeryWeak:
@@ -2330,14 +2436,22 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		}
 		if(send_rumble_haptics)
 			emit RumbleHapticPushed(strength);
+		NoteHaptic(1, 0, src_peak, 0, HapticDropRumbleConvert);
 		return;
 	}
 	if(haptics_output == 0)
+	{
+		NoteHaptic(1, 0, src_peak, 0, HapticDropNoDevice);
 		return;
+	}
 	if(ps5_rumble_intensity < 0)
+	{
+		NoteHaptic(1, 0, src_peak, 0, HapticDropIntensity);
 		return;
+	}
 	if(!haptics_resampler_buf)
 	{
+		NoteHaptic(1, 0, src_peak, 0, HapticDropNoResampler);
 		CHIAKI_LOGE(log.GetChiakiLog(), "Haptics output is active without a resampler buffer");
 		return;
 	}
@@ -2374,6 +2488,7 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 	// Resample to 48kHZ
 	if (SDL_ConvertAudio(&cvt) != 0)
 	{
+		NoteHaptic(1, 0, src_peak, 0, HapticDropResample);
 		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to resample haptics audio: %s", SDL_GetError());
 		return;
 	}
@@ -2384,11 +2499,14 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 	if (SDL_GetQueuedAudioSize(haptics_output) > haptics_most_queued)
 		SDL_ClearQueuedAudio(haptics_output);
 
+	int queued_peak = HapticPcmPeak(cvt.buf, cvt.len_cvt);
 	if (SDL_QueueAudio(haptics_output, cvt.buf, cvt.len_cvt) < 0)
 	{
+		NoteHaptic(1, 0, src_peak, queued_peak, HapticDropQueue);
 		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to submit haptics audio to device: %s", SDL_GetError());
 		return;
 	}
+	NoteHaptic(1, 1, src_peak, queued_peak, 0);
 }
 
 void StreamSession::Event(ChiakiEvent *event)

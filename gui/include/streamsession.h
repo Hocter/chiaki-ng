@@ -279,6 +279,16 @@ class StreamSession : public QObject
 		QQueue<QByteArray> echo_to_cancel;
 #endif
 		SDL_AudioDeviceID haptics_output;
+		QTimer *haptic_stats_timer = nullptr;
+		QMutex haptic_stats_mutex;
+		uint32_t haptic_frames_in = 0;
+		uint32_t haptic_frames_queued = 0;
+		int haptic_src_peak = 0;
+		int haptic_queued_peak = 0;
+		uint32_t haptic_drop = 0;
+		uint64_t haptic_packets_last = 0;
+		void NoteHaptic(uint32_t frames_in_add, uint32_t frames_queued_add, int src_peak, int queued_peak, uint32_t drop_bit);
+		void LogHapticStats();
 		// A connected controller restarts the retries; older ones stop
 		quint64 haptics_retry_generation = 0;
 		size_t haptics_retry_attempt = 0;

@@ -12,6 +12,9 @@
 #include <string.h>
 #include <inttypes.h>
 #include <assert.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #ifndef _WIN32
 #include <unistd.h>
 #include <sys/types.h>
@@ -93,6 +96,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnecti
 	stream_connection->video_receiver = NULL;
 	stream_connection->audio_receiver = NULL;
 	stream_connection->haptics_receiver = NULL;
+	stream_connection->haptic_packet_count = 0;
 
 	err = chiaki_mutex_init(&stream_connection->feedback_sender_mutex, false);
 	if(err != CHIAKI_ERR_SUCCESS)
@@ -1237,9 +1241,26 @@ static void stream_connection_takion_av(ChiakiStreamConnection *stream_connectio
 	if(packet->is_video)
 		chiaki_video_receiver_av_packet(stream_connection->video_receiver, packet);
 	else if(packet->is_haptics)
-	    chiaki_audio_receiver_av_packet(stream_connection->haptics_receiver, packet);
+	{
+		// Count before the receiver, so a later drop still shows the packet arrived.
+#if defined(_MSC_VER)
+		_InterlockedExchangeAdd64((volatile long long *)&stream_connection->haptic_packet_count, 1);
+#else
+		__atomic_fetch_add(&stream_connection->haptic_packet_count, 1, __ATOMIC_RELAXED);
+#endif
+		chiaki_audio_receiver_av_packet(stream_connection->haptics_receiver, packet);
+	}
 	else
 		chiaki_audio_receiver_av_packet(stream_connection->audio_receiver, packet);
+}
+
+CHIAKI_EXPORT uint64_t chiaki_stream_connection_haptic_packets(ChiakiStreamConnection *stream_connection)
+{
+#if defined(_MSC_VER)
+	return (uint64_t)_InterlockedCompareExchange64((volatile long long *)&stream_connection->haptic_packet_count, 0, 0);
+#else
+	return __atomic_load_n(&stream_connection->haptic_packet_count, __ATOMIC_RELAXED);
+#endif
 }
 
 static ChiakiErrorCode stream_connection_send_heartbeat(ChiakiStreamConnection *stream_connection)
