@@ -2301,6 +2301,25 @@ void StreamSession::LogHapticStats()
 	}
 	CHIAKI_LOGI(log.GetChiakiLog(), "Haptic stats: packets=%llu frames_in=%u frames_queued=%u src_peak=%d queued_peak=%d drop=%s (0x%x)",
 		(unsigned long long)packets, frames_in, frames_queued, src_peak, queued_peak, HapticDropName(drop), drop);
+
+	uint64_t flags_now[256];
+	chiaki_stream_connection_audio_flags(&session.stream_connection, flags_now);
+	QString flags;
+	uint64_t flag_packets = 0;
+	for(int i = 0; i < 256; i++)
+	{
+		uint64_t now = flags_now[i];
+		uint64_t last = audio_flag_last[i];
+		uint64_t delta = now >= last ? now - last : now;
+		audio_flag_last[i] = now;
+		if(!delta)
+			continue;
+		flag_packets += delta;
+		flags += QString::asprintf(" %02x=%llu", i, (unsigned long long)delta);
+	}
+	QByteArray flags_utf8 = flags.toUtf8();
+	CHIAKI_LOGI(log.GetChiakiLog(), "Audio flags: packets=%llu%s",
+		(unsigned long long)flag_packets, flags_utf8.constData());
 }
 
 void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)

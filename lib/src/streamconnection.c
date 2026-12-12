@@ -97,6 +97,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnecti
 	stream_connection->audio_receiver = NULL;
 	stream_connection->haptics_receiver = NULL;
 	stream_connection->haptic_packet_count = 0;
+	memset(stream_connection->audio_flag_count, 0, sizeof(stream_connection->audio_flag_count));
 
 	err = chiaki_mutex_init(&stream_connection->feedback_sender_mutex, false);
 	if(err != CHIAKI_ERR_SUCCESS)
@@ -1238,6 +1239,15 @@ static void stream_connection_takion_av(ChiakiStreamConnection *stream_connectio
 {
 	chiaki_gkcrypt_decrypt(stream_connection->gkcrypt_remote, packet->key_pos + CHIAKI_GKCRYPT_BLOCK_SIZE, packet->data, packet->data_size);
 
+	if(packet->has_audio_flag)
+	{
+#if defined(_MSC_VER)
+		_InterlockedExchangeAdd64((volatile long long *)&stream_connection->audio_flag_count[packet->audio_flag], 1);
+#else
+		__atomic_fetch_add(&stream_connection->audio_flag_count[packet->audio_flag], 1, __ATOMIC_RELAXED);
+#endif
+	}
+
 	if(packet->is_video)
 		chiaki_video_receiver_av_packet(stream_connection->video_receiver, packet);
 	else if(packet->is_haptics)
@@ -1261,6 +1271,18 @@ CHIAKI_EXPORT uint64_t chiaki_stream_connection_haptic_packets(ChiakiStreamConne
 #else
 	return __atomic_load_n(&stream_connection->haptic_packet_count, __ATOMIC_RELAXED);
 #endif
+}
+
+CHIAKI_EXPORT void chiaki_stream_connection_audio_flags(ChiakiStreamConnection *stream_connection, uint64_t out[256])
+{
+	for(int i = 0; i < 256; i++)
+	{
+#if defined(_MSC_VER)
+		out[i] = (uint64_t)_InterlockedCompareExchange64((volatile long long *)&stream_connection->audio_flag_count[i], 0, 0);
+#else
+		out[i] = __atomic_load_n(&stream_connection->audio_flag_count[i], __ATOMIC_RELAXED);
+#endif
+	}
 }
 
 static ChiakiErrorCode stream_connection_send_heartbeat(ChiakiStreamConnection *stream_connection)

@@ -287,6 +287,7 @@ class StreamSession : public QObject
 		int haptic_queued_peak = 0;
 		uint32_t haptic_drop = 0;
 		uint64_t haptic_packets_last = 0;
+		uint64_t audio_flag_last[256] = {};
 		void NoteHaptic(uint32_t frames_in_add, uint32_t frames_queued_add, int src_peak, int queued_peak, uint32_t drop_bit);
 		void LogHapticStats();
 		// A connected controller restarts the retries; older ones stop
