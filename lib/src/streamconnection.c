@@ -1128,7 +1128,8 @@ static ChiakiErrorCode stream_connection_send_controller_connection(ChiakiStream
 	msg.type = tkproto_TakionMessage_PayloadType_CONTROLLERCONNECTION;
 	msg.has_controller_connection_payload = true;
 	msg.controller_connection_payload.has_connected = true;
-	msg.controller_connection_payload.connected = true;
+	/* Do not claim the player pad. A later feedback packet would claim it again. */
+	msg.controller_connection_payload.connected = false;
 	msg.controller_connection_payload.has_controller_id = false;
 	msg.controller_connection_payload.has_controller_type = true;
 	msg.controller_connection_payload.controller_type = session->connect_info.enable_dualsense
@@ -1147,7 +1148,10 @@ static ChiakiErrorCode stream_connection_send_controller_connection(ChiakiStream
 	}
 
 	buf_size = stream.bytes_written;
-	return chiaki_takion_send_message_data(&stream_connection->takion, 1, 1, buf, buf_size, NULL);
+	ChiakiErrorCode err = chiaki_takion_send_message_data(&stream_connection->takion, 1, 1, buf, buf_size, NULL);
+	if(err == CHIAKI_ERR_SUCCESS)
+		CHIAKI_LOGI(stream_connection->log, "StreamConnection announced no controller (connected=false)");
+	return err;
 }
 
 static ChiakiErrorCode stream_connection_enable_microphone(ChiakiStreamConnection *stream_connection)

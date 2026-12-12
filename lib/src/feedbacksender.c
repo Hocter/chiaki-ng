@@ -140,35 +140,29 @@ static bool controller_state_equals_for_feedback_state(ChiakiControllerState *a,
 	return true;
 }
 
+static bool pad_feedback_suppressed_logged;
+
+static void feedback_sender_suppress_pad(ChiakiFeedbackSender *feedback_sender)
+{
+	if(pad_feedback_suppressed_logged)
+		return;
+	pad_feedback_suppressed_logged = true;
+	CHIAKI_LOGI(feedback_sender->log, "FeedbackSender not sending pad state");
+}
+
 static void feedback_sender_send_state(ChiakiFeedbackSender *feedback_sender, const ChiakiControllerState *state)
 {
-	ChiakiFeedbackState feedback_state;
-	feedback_state.left_x = state->left_x;
-	feedback_state.left_y = state->left_y;
-	feedback_state.right_x = state->right_x;
-	feedback_state.right_y = state->right_y;
-	feedback_state.gyro_x = state->gyro_x;
-	feedback_state.gyro_y = state->gyro_y;
-	feedback_state.gyro_z = state->gyro_z;
-	feedback_state.accel_x = state->accel_x;
-	feedback_state.accel_y = state->accel_y;
-	feedback_state.accel_z = state->accel_z;
-
-	feedback_state.orient_x = state->orient_x;
-	feedback_state.orient_y = state->orient_y;
-	feedback_state.orient_z = state->orient_z;
-	feedback_state.orient_w = state->orient_w;
-
-	ChiakiErrorCode err = chiaki_takion_send_feedback_state(feedback_sender->takion, feedback_sender->state_seq_num++, &feedback_state);
-	if(err != CHIAKI_ERR_SUCCESS)
-		CHIAKI_LOGE(feedback_sender->log, "FeedbackSender failed to send Feedback State");
+	(void)state;
+	feedback_sender_suppress_pad(feedback_sender);
 }
 
 static void feedback_sender_send_history_packet(ChiakiFeedbackSender *feedback_sender, ChiakiSeqNum16 seq_num, uint8_t event_count, const uint8_t *buf, size_t buf_size)
 {
-	//CHIAKI_LOGD(feedback_sender->log, "Feedback History:");
-	//chiaki_log_hexdump(feedback_sender->log, CHIAKI_LOG_DEBUG, buf, buf_size);
-	chiaki_takion_send_feedback_history(feedback_sender->takion, seq_num, event_count, (uint8_t *)buf, buf_size);
+	(void)seq_num;
+	(void)event_count;
+	(void)buf;
+	(void)buf_size;
+	feedback_sender_suppress_pad(feedback_sender);
 }
 
 static void feedback_sender_flush_history_locked(ChiakiFeedbackSender *feedback_sender)
